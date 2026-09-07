@@ -137,7 +137,6 @@ class SecuensParser:
         cues = []
         warnings = []
         cue_types_seen = {}  # cuetype -> label
-        seen_content = False  # any non-blank line so far — anchor for 'after'
 
         for line_number, raw_line in enumerate(lines, start=1):
             line = raw_line.rstrip('\n').rstrip('\r')
@@ -153,9 +152,7 @@ class SecuensParser:
             line = FORCED_ACTION_RE.sub('', line)
 
             # Attempt to parse as a cue
-            cue = self._parse_cue(line, line_number, raw_line.rstrip(), hidden, warnings, seen_content)
-            if line.strip():
-                seen_content = True
+            cue = self._parse_cue(line, line_number, raw_line.rstrip(), hidden, warnings)
             if cue:
                 # Check label consistency (SHOULD warn) — skip Phase 0 cues (no label yet)
                 if cue.label:
@@ -179,7 +176,7 @@ class SecuensParser:
 
         return ParseResult(cues=cues, warnings=warnings, cue_types_seen=cue_types_seen)
 
-    def _parse_cue(self, line: str, line_number: int, raw: str, hidden: bool, warnings: list, has_preceding_content: bool = True) -> Optional[Cue]:
+    def _parse_cue(self, line: str, line_number: int, raw: str, hidden: bool, warnings: list) -> Optional[Cue]:
         # Check for trigger-keyword-without-value pattern before main parse
         kw_no_val = TRIGGER_NO_VALUE_RE.match(line)
         if kw_no_val:
@@ -226,14 +223,6 @@ class SecuensParser:
                     message=f"Trigger keyword '{trigger_parts[0]}' has no value",
                     raw=raw
                 ))
-
-        # Warn on 'after' with nothing preceding it to count from (SHOULD warn)
-        if trigger_keyword == 'after' and not has_preceding_content:
-            warnings.append(ParseWarning(
-                line_number=line_number,
-                message=f"{cue_type} {identifier}: 'after {trigger_value}' has no preceding line or cue to count from",
-                raw=raw
-            ))
 
         # Parse metadata
         metadata = {}

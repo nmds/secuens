@@ -90,7 +90,6 @@ class SecuensParser {
     const cues = [];
     const warnings = [];
     const cueTypesSeen = {}; // cuetype -> label
-    let seenContent = false; // any non-blank line so far — anchor for 'after'
 
     lines.forEach((rawLine, index) => {
       const lineNumber = index + 1;
@@ -108,8 +107,7 @@ class SecuensParser {
       line = line.replace(FORCED_ACTION_RE, '');
 
       // Attempt to parse as a cue
-      const cue = this._parseCue(line, lineNumber, rawLine.trimEnd(), hidden, warnings, seenContent);
-      if (line.trim()) seenContent = true;
+      const cue = this._parseCue(line, lineNumber, rawLine.trimEnd(), hidden, warnings);
       if (!cue) return;
 
       // Check label consistency (SHOULD warn) — skip Phase 0 cues (no label yet)
@@ -135,7 +133,7 @@ class SecuensParser {
     return { cues, warnings, cueTypesSeen };
   }
 
-  _parseCue(line, lineNumber, raw, hidden, warnings, hasPrecedingContent = true) {
+  _parseCue(line, lineNumber, raw, hidden, warnings) {
     // Check for trigger-keyword-without-value
     const kwNoVal = line.match(TRIGGER_NO_VALUE_RE);
     if (kwNoVal) {
@@ -181,15 +179,6 @@ class SecuensParser {
           raw
         });
       }
-    }
-
-    // Warn on 'after' with nothing preceding it to count from (SHOULD warn)
-    if (triggerKeyword === 'after' && !hasPrecedingContent) {
-      warnings.push({
-        lineNumber,
-        message: `${cueType} ${identifier}: 'after ${triggerValue}' has no preceding line or cue to count from`,
-        raw
-      });
     }
 
     // Parse metadata

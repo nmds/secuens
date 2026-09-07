@@ -108,7 +108,6 @@ A cue must be written on a single line. Line breaks within a cue are not permitt
     - Action: free-form text, e.g. `with door slam`
   - If omitted, cue trigger is implicit from context
   - **Important:** Dialogue triggers MUST use quotes to avoid ambiguity with descriptions
-  - **Anchor for `after Ns`:** the delay is measured from the nearest preceding line in the script — the last line of dialogue or action before this cue, or the previous cue's own trigger point if no dialogue or action separates them. A cue with `after` and nothing preceding it in the document (no prior line, no prior cue) has nothing to count from; parsers SHOULD flag this as ambiguous. To anchor to a specific moment that isn't simply "whatever came right before," name it directly instead (`with thunder`, or a custom keyword) rather than relying on `after`. As with `warn` (see [Standby/Warning System](#standbywarning-system)), naming the anchor is as far as Secuens goes — turning "3 seconds after X" into an actual real-time cue point still depends on knowing how long X takes to happen, which is an application concern, not something the plain text carries.
 
 - **METADATA** _(optional)_: Technical implementation details in square brackets, immediately before the colon. See [Metadata](#metadata-optional-technical-details) section for full reference.
   - Format: `[key=value, key2=value2]`
@@ -326,7 +325,7 @@ CAMERA (): Push in
 
 Mark that a cue happens, without committing to a LABEL or NUMBER yet — the empty parenthetical form described under [`(LABEL NUMBER)`](#components). Useful the moment a director gives an indication, on the page or out loud, before anyone has formalized it into the production's numbering system. A tool MAY assign LABEL and NUMBER later, based on the document's own conventions and cue order; how that assignment happens is an implementation concern, not part of this specification.
 
-**Bare form (tolerated, not portable):** parsers MAY additionally recognize `CUETYPE: DESCRIPTION` — omitting the parenthetical block entirely, e.g. `LX: Dark` — as a further authoring convenience. This form is inherently ambiguous: because CUETYPE is unrestricted (any `[A-Z]+` word is valid, see [Common Cue Types](#common-cue-types)), a bare `WORD: text` line cannot be reliably distinguished from ordinary non-cue annotations that already appear in production documents (`NOTE:`, `IMPORTANT:`, `TODO:`). Recognition of the bare form is therefore tool-specific and **not guaranteed to be consistent across Secuens-compliant parsers** — the same document may parse differently in different tools. Documents intended to be shared or processed across multiple tools SHOULD use the empty-parenthesis form (`LX ():`) instead, which carries the same low authoring cost with no ambiguity. A future, deterministic way to resolve the bare form is noted in [Future Considerations](#future-considerations).
+**Bare form (tolerated, not portable):** parsers MAY additionally recognize `CUETYPE: DESCRIPTION` — omitting the parenthetical block entirely, e.g. `LX: Dark` — as a further authoring convenience. This form is inherently ambiguous: because CUETYPE is unrestricted (any `[A-Z]+` word is valid, see [Common Cue Types](#common-cue-types)), a bare `WORD: text` line cannot be reliably distinguished from ordinary non-cue annotations. This includes Fountain's own title page syntax (`Title:`, `Author:`, and similar reserved keys, when written in uppercase) — a real collision, not a hypothetical one, given that this specification declares itself transparent to Fountain. An implementation that recognizes the bare form is responsible for excluding such reserved keys from cue recognition; this specification does not enumerate them, since the relevant list depends on what else a given implementation coexists with (Fountain is the obvious case for Secuens, but not the only one). Recognition of the bare form is therefore tool-specific and **not guaranteed to be consistent across Secuens-compliant parsers** — the same document may parse differently in different tools. Documents intended to be shared or processed across multiple tools SHOULD use the empty-parenthesis form (`LX ():`) instead, which carries the same low authoring cost with no ambiguity. A future, deterministic way to resolve the bare form for a given production is noted in [Future Considerations](#future-considerations).
 
 #### Phase 1: Initial Writing/Planning
 
@@ -371,7 +370,6 @@ CAMERA (cue 8) [warn=15s]: Crane move to overhead
 
 - `warn=30s` records that this cue needs 30 seconds of advance notice — it is a property of the cue, like `fade` or `level`, not an instruction the parser executes
 - No `warn` metadata = no advance notice recorded (simple cues can execute immediately)
-- **`warn` requires a TRIGGER.** Advance notice is measured back from the cue's trigger point (`on`, `after`, or a custom keyword). A cue with `warn` but no TRIGGER has nothing to count back from — parsers SHOULD flag this as ambiguous.
 
 **Placement is an application concern, not a parser one.** Secuens documents are plain text with no timecode or pacing model attached — nothing in the format maps a position in the script to elapsed real time. Turning `warn=30s` into an actual standby call placed 30 seconds earlier requires information Secuens does not carry (rehearsal timing, average pace, or a human's judgment), so that placement is left to whatever tool generates the calling script or cue sheet — it is not something a Secuens parser derives from the text alone. This is closely related to the timecode/timeline integration listed under [Future Considerations](#future-considerations); until that exists, `warn` is a value that tools and humans use, not one they compute automatically from a cue's position in the document.
 
@@ -815,7 +813,6 @@ A Secuens-compliant parser SHOULD:
 5. **Surface advance-notice requirements:** Expose `warn` values to calling-script/cue-sheet export — the parser records that a cue needs N seconds of notice, it does not compute where in real time that notice falls (see [Standby/Warning System](#standbywarning-system))
 6. **Warn on mixed numbering:** Flag use of both letter and decimal patterns in same CUETYPE (e.g., `LX (cue 5a)` and `LX (cue 6.5)`)
 7. **Warn on unrecognized cue number:** Flag a line that otherwise matches the cue shape (CUETYPE, parenthetical block, colon) when NUMBER contains a digit but does not match Pattern A, B, or C — rather than silently treating the line as plain text. Examples: `LX (cue 5A) [fade=3s]: Fade` (uppercase suffix — not Pattern A) or `CAMERA (shot CA32): Close-up` (multi-letter prefix — not Pattern C). The line is not parsed as a cue; the warning exists so a typo in a cue number doesn't silently vanish from the output
-8. **Warn on unanchored `after`:** Flag a cue using the `after` trigger keyword that has no preceding line of dialogue/action and no preceding cue in the document — there is nothing for the delay to be measured from (see [Components](#components))
 
 A Secuens-compliant parser MAY:
 
@@ -913,20 +910,6 @@ LX (cue 5) after: Fade            ← Invalid (keyword without value)
 → Valid   LX (cue 5) on "stage": Fade    ← Trigger on the word "stage"
 → Invalid LX (cue 5) on stage: Fade      ← Ambiguous - is "on stage" the description?
 → Valid   LX (cue 5): Fade on stage      ← Clear - "on stage" is part of description
-```
-
-**Anchor for `after`:** the delay counts from the nearest preceding line — dialogue/action, or the previous cue if nothing separates them:
-
-```fountain
-He pauses, listening.
-
-SQ (cue 2) after 2s: Distant thunder    ← 2s after "He pauses, listening."
-
-LX (cue 3) after 2s [fade=1s]: Flicker  ← 2s after cue 2's own trigger point (no text between them)
-```
-
-```text
-→ Invalid LX (cue 1) after 3s: Fade      ← First line in the document — nothing precedes it to count from
 ```
 
 ---
@@ -1084,7 +1067,7 @@ Features being considered for future versions:
 - **Role-specific cues:** Tie cues to specific performers, crew positions, or equipment
 - **Conditional cues:** Cues that fire based on conditions (alternate takes, live vs recorded, etc.)
 - **Timeline integration:** Explicit timecode or time-based triggering, relevant for broadcast and film
-- **CUETYPE declaration:** An optional, per-production list of the CUETYPEs actually in use (declared once, e.g. in a document header), which would let parsers recognize the bare form (`CUETYPE: DESCRIPTION`, see [Phase 0](#phase-0-capture)) deterministically instead of by tool-specific heuristic. This needs to generalize across domains before it can be specified — a theatre's `LX`/`SQ` list is a different shape of problem from a film production's department conventions or a broadcast run-of-show — so it is deferred rather than built into v1
+- **CUETYPE declaration:** An optional, per-production list of the CUETYPEs actually in use (declared once, e.g. in a document header) — or, in the other direction, a reserved-names exclusion list (e.g. Fountain's title page keys) — which would let parsers recognize the bare form (`CUETYPE: DESCRIPTION`, see [Phase 0](#phase-0-capture)) deterministically instead of by tool-specific heuristic. This needs to generalize across domains before it can be specified — a theatre's `LX`/`SQ` list is a different shape of problem from a film production's department conventions or a broadcast run-of-show — so it is deferred rather than built into v1
 - **AI-assisted authoring** _(planned for v1.0)_: A reference specification for translating natural language script directions into valid Secuens notation using a local language model. Natural language stage directions and production notes — written as they appear in any script — can be interpreted and translated into formally valid Secuens cues. The specification will include a reference system prompt, annotated input/output examples, and integration guidelines for tool implementors. All processing is designed to run locally, with no data leaving the user's machine.
 
 ---
