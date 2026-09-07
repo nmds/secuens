@@ -82,11 +82,10 @@ FORCED_ACTION_RE = re.compile(r'^!')
 #   6: description
 CUE_RE = re.compile(
     r'^([A-Z]+)'                        # CUETYPE: uppercase letters
-    r'\s*\('                            # opening paren, optional whitespace
-    r'([a-z]+)'                         # LABEL: lowercase word
-    r'\s+'                              # required space between LABEL and NUMBER
-    r'([A-Z]?[0-9]+(?:[a-z]*|(?:\.[0-9]+)))'  # NUMBER: patterns A, B, C
-    r'\s*\)'                            # closing paren, optional whitespace
+    r'\s*\('                            # opening paren, optional whitespace before
+    r'\s*'                              # optional whitespace after opening paren
+    r'(?:([a-z]+)\s+([A-Z]?[0-9]+(?:[a-z]*|(?:\.[0-9]+))))?'  # LABEL + NUMBER, both present or both absent (Phase 0: empty parens)
+    r'\s*\)'                            # closing paren, optional whitespace before
     r'(?:\s+([a-z]+\s+(?:"[^"]*"|[0-9]+(?:\.[0-9]+)?(?:s|m|ms|h)|[^"\[:\n][^\[:\n]*?)))?' # TRIGGER
     r'(?:\s*\[([^\]]*)\])?'            # METADATA: [key=value, ...] (optional)
     r'\s*:\s*'                          # colon separator
@@ -97,6 +96,14 @@ CUE_RE = re.compile(
 TRIGGER_NO_VALUE_RE = re.compile(
     r'^([A-Z]+)\s*\([a-z]+\s+[^\)]+\)\s+([a-z]+)\s*(?:\[[^\]]*\])?\s*:'
 )
+
+# Detects a cue-shaped line (CUETYPE, parenthetical block, colon) whose NUMBER
+# contains a digit but is otherwise unrecognized — used only when CUE_RE fails,
+# so an invalid cue number is flagged instead of silently dropped.
+NEAR_MISS_RE = re.compile(
+    r'^([A-Z]+)\s*\(\s*([a-z]+)\s+([^\s)]*[0-9][^\s)]*)\s*\)[^:]*:'
+)
+NUMBER_PATTERN_RE = re.compile(r'^(?:[0-9]+[a-z]*|[0-9]+\.[0-9]+|[A-Z][0-9]+[a-z]*)$')
 
 # Metadata key=value pair pattern
 METADATA_PAIR_RE = re.compile(r'([a-z]+)=((?:"[^"]*"|[^,\]]+))')
@@ -130,6 +137,7 @@ class SecuensParser:
         cues = []
         warnings = []
         cue_types_seen = {}  # cuetype -> label
+        seen_content = False  # any non-blank line so far — anchor for 'after'
 
         for line_number, raw_line in enumerate(lines, start=1):
             line = raw_line.rstrip('\n').rstrip('\r')
@@ -145,21 +153,24 @@ class SecuensParser:
             line = FORCED_ACTION_RE.sub('', line)
 
             # Attempt to parse as a cue
-            cue = self._parse_cue(line, line_number, raw_line.rstrip(), hidden, warnings)
+            cue = self._parse_cue(line, line_number, raw_line.rstrip(), hidden, warnings, seen_content)
+            if line.strip():
+                seen_content = True
             if cue:
-                # Check label consistency (SHOULD warn)
-                existing_label = cue_types_seen.get(cue.cue_type)
-                if existing_label is None:
-                    cue_types_seen[cue.cue_type] = cue.label
-                elif existing_label != cue.label:
-                    warnings.append(ParseWarning(
-                        line_number=line_number,
-                        message=(
-                            f"Inconsistent label for {cue.cue_type}: "
-                            f"previously used '{existing_label}', now '{cue.label}'"
-                        ),
-                        raw=raw_line.rstrip()
-                    ))
+                # Check label consistency (SHOULD warn) — skip Phase 0 cues (no label yet)
+                if cue.label:
+                    existing_label = cue_types_seen.get(cue.cue_type)
+                    if existing_label is None:
+                        cue_types_seen[cue.cue_type] = cue.label
+                    elif existing_label != cue.label:
+                        warnings.append(ParseWarning(
+                            line_number=line_number,
+                            message=(
+                                f"Inconsistent label for {cue.cue_type}: "
+                                f"previously used '{existing_label}', now '{cue.label}'"
+                            ),
+                            raw=raw_line.rstrip()
+                        ))
 
                 cues.append(cue)
 
@@ -168,7 +179,7 @@ class SecuensParser:
 
         return ParseResult(cues=cues, warnings=warnings, cue_types_seen=cue_types_seen)
 
-    def _parse_cue(self, line: str, line_number: int, raw: str, hidden: bool, warnings: list) -> Optional[Cue]:
+    def _parse_cue(self, line: str, line_number: int, raw: str, hidden: bool, warnings: list, has_preceding_content: bool = True) -> Optional[Cue]:
         # Check for trigger-keyword-without-value pattern before main parse
         kw_no_val = TRIGGER_NO_VALUE_RE.match(line)
         if kw_no_val:
@@ -180,14 +191,26 @@ class SecuensParser:
 
         match = CUE_RE.match(line)
         if not match:
+            near_miss = NEAR_MISS_RE.match(line)
+            if near_miss and not NUMBER_PATTERN_RE.match(near_miss.group(3)):
+                warnings.append(ParseWarning(
+                    line_number=line_number,
+                    message=(
+                        f"{near_miss.group(1)} ({near_miss.group(2)} {near_miss.group(3)}): "
+                        f"NUMBER '{near_miss.group(3)}' does not match any recognized pattern "
+                        f"(A: 5a, B: 5.5, C: A5) — cue not parsed"
+                    ),
+                    raw=raw
+                ))
             return None
 
         cue_type = match.group(1)
-        label = match.group(2)
-        number = match.group(3)
+        label = match.group(2) or ''    # empty for Phase 0 cues, e.g. "LX ():"
+        number = match.group(3) or ''
         trigger_raw = match.group(4)
         metadata_raw = match.group(5)
         description = match.group(6).strip()
+        identifier = f"({label} {number})" if label else "()"
 
         # Parse trigger
         trigger_keyword = None
@@ -204,6 +227,14 @@ class SecuensParser:
                     raw=raw
                 ))
 
+        # Warn on 'after' with nothing preceding it to count from (SHOULD warn)
+        if trigger_keyword == 'after' and not has_preceding_content:
+            warnings.append(ParseWarning(
+                line_number=line_number,
+                message=f"{cue_type} {identifier}: 'after {trigger_value}' has no preceding line or cue to count from",
+                raw=raw
+            ))
+
         # Parse metadata
         metadata = {}
         if metadata_raw:
@@ -214,7 +245,7 @@ class SecuensParser:
         if not description:
             warnings.append(ParseWarning(
                 line_number=line_number,
-                message=f"{cue_type} (cue {number}): Missing description — treating as placeholder",
+                message=f"{cue_type} {identifier}: Missing description — treating as placeholder",
                 raw=raw
             ))
 
@@ -259,6 +290,8 @@ class SecuensParser:
     def _check_duplicates(self, cues: list[Cue], warnings: list[ParseWarning]):
         seen = {}  # (cuetype, number) -> line_number
         for cue in cues:
+            if not cue.number:
+                continue  # Phase 0 — not yet numbered, nothing to compare
             key = (cue.cue_type, cue.number)
             if key in seen:
                 warnings.append(ParseWarning(
@@ -304,7 +337,8 @@ def main():
         metadata_str = ""
         if cue.metadata:
             metadata_str = f" | metadata: {cue.metadata}"
-        print(f"  Line {cue.line_number:4d}{hidden_marker}: {cue.cue_type} ({cue.label} {cue.number}){trigger_str}{metadata_str}")
+        identifier = f"({cue.label} {cue.number})" if cue.label else "()"
+        print(f"  Line {cue.line_number:4d}{hidden_marker}: {cue.cue_type} {identifier}{trigger_str}{metadata_str}")
         if cue.description:
             print(f"             → {cue.description}")
 
@@ -316,7 +350,8 @@ def main():
 
     print()
     print("Cue Types:")
-    for cue_type, label in sorted(result.cue_types_seen.items()):
+    for cue_type in sorted(set(c.cue_type for c in result.cues)):
+        label = result.cue_types_seen.get(cue_type, '—')
         count = sum(1 for c in result.cues if c.cue_type == cue_type)
         print(f"  {cue_type:12s} ({label}) — {count} cue(s)")
 

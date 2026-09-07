@@ -1045,7 +1045,7 @@ Secuens is an open specification. Implementations may use any license, but the s
 
 The Secuens specification was developed alongside a working implementation, demonstrating that the format is practical and production-ready. Secuens is an open format — any tool or application can implement the specification independently.
 
-- **Specification repository:** <https://github.com/meikr/secuens>
+- **Specification repository:** <https://github.com/nmds/secuens>
 - **Website:** <https://www.secuens.org>
 - **Known implementations:** <https://www.secuens.org/implementations>
 

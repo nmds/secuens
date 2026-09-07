@@ -92,7 +92,7 @@ Before submitting a contribution, please read the [Design Principles](specificat
 
 This is a small, focused project. There's no formal governance structure yet. Significant changes to the specification will be discussed openly in Issues and Discussions before being incorporated.
 
-The specification maintainer is [@nmds](https://github.com/nmds).
+The specification maintainer is Nicola Marra de Scisciolo ([@nmds](https://github.com/nmds)).
 
 ---
 

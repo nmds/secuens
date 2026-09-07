@@ -41,11 +41,21 @@ const FORCED_ACTION_RE = /^!/;
 /**
  * Core cue pattern.
  * Groups: [1] cuetype, [2] label, [3] number, [4] trigger, [5] metadata, [6] description
+ * LABEL and NUMBER (groups 2/3) are either both present or both absent — empty
+ * parens `()` mark a Phase 0 cue not yet assigned an identifier.
  */
-const CUE_RE = /^([A-Z]+)\s*\(([a-z]+)\s+([A-Z]?[0-9]+(?:[a-z]*|\.[0-9]+))\s*\)(?:\s+([a-z]+\s+(?:"[^"]*"|[0-9]+(?:\.[0-9]+)?(?:s|m|ms|h)|[^"[\n][^[:\n]*?)))?(?:\s*\[([^\]]*)\])?\s*:\s*(.*)/;
+const CUE_RE = /^([A-Z]+)\s*\(\s*(?:([a-z]+)\s+([A-Z]?[0-9]+(?:[a-z]*|\.[0-9]+)))?\s*\)(?:\s+([a-z]+\s+(?:"[^"]*"|[0-9]+(?:\.[0-9]+)?(?:s|m|ms|h)|[^"[\n][^[:\n]*?)))?(?:\s*\[([^\]]*)\])?\s*:\s*(.*)/;
 
 /** Detects trigger keyword immediately before colon (no value) */
 const TRIGGER_NO_VALUE_RE = /^([A-Z]+)\s*\([a-z]+\s+[^)]+\)\s+([a-z]+)\s*(?:\[[^\]]*\])?\s*:/;
+
+/**
+ * Detects a cue-shaped line (CUETYPE, parenthetical block, colon) whose NUMBER
+ * contains a digit but is otherwise unrecognized — used only when CUE_RE fails,
+ * so an invalid cue number is flagged instead of silently dropped.
+ */
+const NEAR_MISS_RE = /^([A-Z]+)\s*\(\s*([a-z]+)\s+([^\s)]*[0-9][^\s)]*)\s*\)[^:]*:/;
+const NUMBER_PATTERN_RE = /^(?:[0-9]+[a-z]*|[0-9]+\.[0-9]+|[A-Z][0-9]+[a-z]*)$/;
 
 /** Metadata key=value pair */
 const METADATA_PAIR_RE = /([a-z]+)=((?:"[^"]*"|[^,\]]+))/g;
@@ -80,6 +90,7 @@ class SecuensParser {
     const cues = [];
     const warnings = [];
     const cueTypesSeen = {}; // cuetype -> label
+    let seenContent = false; // any non-blank line so far — anchor for 'after'
 
     lines.forEach((rawLine, index) => {
       const lineNumber = index + 1;
@@ -97,19 +108,22 @@ class SecuensParser {
       line = line.replace(FORCED_ACTION_RE, '');
 
       // Attempt to parse as a cue
-      const cue = this._parseCue(line, lineNumber, rawLine.trimEnd(), hidden, warnings);
+      const cue = this._parseCue(line, lineNumber, rawLine.trimEnd(), hidden, warnings, seenContent);
+      if (line.trim()) seenContent = true;
       if (!cue) return;
 
-      // Check label consistency (SHOULD warn)
-      const existingLabel = cueTypesSeen[cue.cueType];
-      if (existingLabel === undefined) {
-        cueTypesSeen[cue.cueType] = cue.label;
-      } else if (existingLabel !== cue.label) {
-        warnings.push({
-          lineNumber,
-          message: `Inconsistent label for ${cue.cueType}: previously '${existingLabel}', now '${cue.label}'`,
-          raw: rawLine.trimEnd()
-        });
+      // Check label consistency (SHOULD warn) — skip Phase 0 cues (no label yet)
+      if (cue.label) {
+        const existingLabel = cueTypesSeen[cue.cueType];
+        if (existingLabel === undefined) {
+          cueTypesSeen[cue.cueType] = cue.label;
+        } else if (existingLabel !== cue.label) {
+          warnings.push({
+            lineNumber,
+            message: `Inconsistent label for ${cue.cueType}: previously '${existingLabel}', now '${cue.label}'`,
+            raw: rawLine.trimEnd()
+          });
+        }
       }
 
       cues.push(cue);
@@ -121,7 +135,7 @@ class SecuensParser {
     return { cues, warnings, cueTypesSeen };
   }
 
-  _parseCue(line, lineNumber, raw, hidden, warnings) {
+  _parseCue(line, lineNumber, raw, hidden, warnings, hasPrecedingContent = true) {
     // Check for trigger-keyword-without-value
     const kwNoVal = line.match(TRIGGER_NO_VALUE_RE);
     if (kwNoVal) {
@@ -133,10 +147,23 @@ class SecuensParser {
     }
 
     const match = line.match(CUE_RE);
-    if (!match) return null;
+    if (!match) {
+      const nearMiss = line.match(NEAR_MISS_RE);
+      if (nearMiss && !NUMBER_PATTERN_RE.test(nearMiss[3])) {
+        warnings.push({
+          lineNumber,
+          message: `${nearMiss[1]} (${nearMiss[2]} ${nearMiss[3]}): NUMBER '${nearMiss[3]}' does not match any recognized pattern (A: 5a, B: 5.5, C: A5) — cue not parsed`,
+          raw
+        });
+      }
+      return null;
+    }
 
-    const [, cueType, label, number, triggerRaw, metadataRaw, descriptionRaw] = match;
+    const [, cueType, rawLabel, rawNumber, triggerRaw, metadataRaw, descriptionRaw] = match;
+    const label = rawLabel || '';   // empty for Phase 0 cues, e.g. "LX ():"
+    const number = rawNumber || '';
     const description = descriptionRaw.trim();
+    const identifier = label ? `(${label} ${number})` : '()';
 
     // Parse trigger
     let triggerKeyword = null;
@@ -156,6 +183,15 @@ class SecuensParser {
       }
     }
 
+    // Warn on 'after' with nothing preceding it to count from (SHOULD warn)
+    if (triggerKeyword === 'after' && !hasPrecedingContent) {
+      warnings.push({
+        lineNumber,
+        message: `${cueType} ${identifier}: 'after ${triggerValue}' has no preceding line or cue to count from`,
+        raw
+      });
+    }
+
     // Parse metadata
     let metadata = {};
     if (metadataRaw) {
@@ -168,7 +204,7 @@ class SecuensParser {
     if (!description) {
       warnings.push({
         lineNumber,
-        message: `${cueType} (${label} ${number}): Missing description — treating as placeholder`,
+        message: `${cueType} ${identifier}: Missing description — treating as placeholder`,
         raw
       });
     }
@@ -223,6 +259,7 @@ class SecuensParser {
   _checkDuplicates(cues, warnings) {
     const seen = {}; // "CUETYPE:number" -> lineNumber
     for (const cue of cues) {
+      if (!cue.number) continue; // Phase 0 — not yet numbered, nothing to compare
       const key = `${cue.cueType}:${cue.number}`;
       if (key in seen) {
         warnings.push({
@@ -254,7 +291,8 @@ function formatResult(filepath, result) {
     const metaStr = Object.keys(cue.metadata).length
       ? ` | metadata: ${JSON.stringify(cue.metadata)}`
       : '';
-    lines.push(`  Line ${String(cue.lineNumber).padStart(4)}${hiddenMark}: ${cue.cueType} (${cue.label} ${cue.number})${triggerStr}${metaStr}`);
+    const identifier = cue.label ? `(${cue.label} ${cue.number})` : '()';
+    lines.push(`  Line ${String(cue.lineNumber).padStart(4)}${hiddenMark}: ${cue.cueType} ${identifier}${triggerStr}${metaStr}`);
     if (cue.description) {
       lines.push(`             → ${cue.description}`);
     }
@@ -270,8 +308,9 @@ function formatResult(filepath, result) {
 
   lines.push('');
   lines.push('Cue Types:');
-  const typeEntries = Object.entries(result.cueTypesSeen).sort();
-  for (const [cueType, label] of typeEntries) {
+  const allTypes = [...new Set(result.cues.map(c => c.cueType))].sort();
+  for (const cueType of allTypes) {
+    const label = result.cueTypesSeen[cueType] || '—';
     const count = result.cues.filter(c => c.cueType === cueType).length;
     lines.push(`  ${cueType.padEnd(12)} (${label}) — ${count} cue(s)`);
   }
